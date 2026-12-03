@@ -1,0 +1,9 @@
+# Ignore everything except the CodinGame bot project
+/*
+!/AGENTS.md
+!/bot.js
+!/best_bot.js
+!/versions/
+!/tests/
+!/results/
+!/.gitignore
