@@ -1,0 +1,633 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net — default deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Startup connection validation
+    match /test/connection {
+      allow get: if true;
+    }
+
+    // -------------------------------------------------------------------------
+    // Phase 3: Global Hardened Primitives
+    // -------------------------------------------------------------------------
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidUsername(username) {
+      return username is string && username.size() >= 2 && username.size() <= 40 && username.matches('^[a-z0-9_\\-]+$');
+    }
+
+    function isSafeUrl(url) {
+      return url is string
+        && url.size() >= 1
+        && url.size() <= 1000
+        && url.matches('^(https?://|mailto:|tel:).*');
+    }
+
+    function isSafeMediaOrEmpty(val) {
+      return val is string
+        && val.size() <= 200000
+        && (val == '' || val.matches('^(https?://|/src/assets/|/assets/|data:image/(jpeg|png|webp);base64,).*'));
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && (
+        request.auth.token.email == 'alexismupole10@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    // -------------------------------------------------------------------------
+    // Validation Blueprints (Anti-Update-Gap)
+    // -------------------------------------------------------------------------
+    function isValidUserAccount(data) {
+      return data.keys().hasAll([
+          'uid', 'email', 'displayName', 'role', 'status', 'plan',
+          'onboardingCompleted', 'language', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'email', 'displayName', 'role', 'status', 'plan',
+          'onboardingCompleted', 'language', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.uid)
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 200
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100
+        && data.role in ['user', 'admin', 'support']
+        && data.status in ['active', 'suspended']
+        && data.plan in ['free', 'pro', 'business']
+        && data.onboardingCompleted is bool
+        && data.language in ['en', 'fr']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Helper: allow serverTimestamp() or request.time for createdAt/updatedAt
+    function isValidServerTimestamp(ts) {
+      return ts is timestamp;
+    }
+
+    function isValidPublicProfile(data) {
+      return data.keys().hasAll([
+          'username', 'ownerId', 'displayName', 'bio', 'accountType',
+          'published', 'profileVersion', 'allowIndexing', 'showBranding',
+          'themeConfig', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'username', 'ownerId', 'displayName', 'bio', 'accountType',
+          'avatarUrl', 'coverUrl', 'published', 'profileVersion',
+          'seoTitle', 'seoDescription', 'allowIndexing', 'showBranding',
+          'themeConfig', 'pageDocument', 'socialLinks', 'whatsappConfig', 'businessInfo',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidUsername(data.username)
+        && isValidId(data.ownerId)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100
+        && data.bio is string && data.bio.size() <= 400
+        && data.accountType in ['creator', 'freelancer', 'business', 'influencer', 'musician', 'organization']
+        && (!('avatarUrl' in data) || isSafeMediaOrEmpty(data.avatarUrl))
+        && (!('coverUrl' in data) || isSafeMediaOrEmpty(data.coverUrl))
+        && data.published is bool
+        && data.profileVersion is int && data.profileVersion >= 1 && data.profileVersion <= 100000
+        && (!('seoTitle' in data) || (data.seoTitle is string && data.seoTitle.size() <= 120))
+        && (!('seoDescription' in data) || (data.seoDescription is string && data.seoDescription.size() <= 300))
+        && data.allowIndexing is bool
+        && data.showBranding is bool
+        && data.themeConfig is map && data.themeConfig.keys().size() <= 24
+        && (!('pageDocument' in data) || (data.pageDocument is map && data.pageDocument.keys().size() <= 12))
+        && (!('socialLinks' in data) || (data.socialLinks is map && data.socialLinks.keys().size() <= 15))
+        && (!('whatsappConfig' in data) || (data.whatsappConfig is map && data.whatsappConfig.keys().size() <= 6))
+        && (!('businessInfo' in data) || (data.businessInfo is map && data.businessInfo.keys().size() <= 8))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidProfileLink(data) {
+      return data.keys().hasAll([
+          'id', 'profileUsername', 'ownerId', 'title', 'url', 'linkType',
+          'position', 'isActive', 'clickCount', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'profileUsername', 'ownerId', 'title', 'url', 'description',
+          'linkType', 'thumbnailUrl', 'position', 'isActive',
+          'scheduledAt', 'expiresAt', 'clickCount', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidUsername(data.profileUsername)
+        && isValidId(data.ownerId)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 120
+        && isSafeUrl(data.url)
+        && (!('description' in data) || (data.description is string && data.description.size() <= 240))
+        && data.linkType is string && data.linkType.size() >= 1 && data.linkType.size() <= 40
+        && (!('thumbnailUrl' in data) || isSafeMediaOrEmpty(data.thumbnailUrl))
+        && data.position is int && data.position >= 0 && data.position <= 500
+        && data.isActive is bool
+        && (!('scheduledAt' in data) || (data.scheduledAt is string && data.scheduledAt.size() <= 40))
+        && (!('expiresAt' in data) || (data.expiresAt is string && data.expiresAt.size() <= 40))
+        && data.clickCount is int && data.clickCount >= 0
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidContentBlock(data) {
+      return data.keys().hasAll([
+          'id', 'profileUsername', 'ownerId', 'blockType', 'title',
+          'colSpan', 'position', 'isVisible', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'profileUsername', 'ownerId', 'blockType', 'title', 'subtitle',
+          'content', 'mediaUrl', 'actionUrl', 'priceLabel',
+          'colSpan', 'position', 'isVisible', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidUsername(data.profileUsername)
+        && isValidId(data.ownerId)
+        && data.blockType in [
+          'text', 'image', 'link_card', 'video_embed', 'music_embed',
+          'product_card', 'contact_card', 'location_card', 'whatsapp_card'
+        ]
+        && data.title is string && data.title.size() <= 120
+        && (!('subtitle' in data) || (data.subtitle is string && data.subtitle.size() <= 240))
+        && (!('content' in data) || (data.content is string && data.content.size() <= 1200))
+        && (!('mediaUrl' in data) || isSafeMediaOrEmpty(data.mediaUrl))
+        && (!('actionUrl' in data) || (data.actionUrl is string && (data.actionUrl == '' || isSafeUrl(data.actionUrl))))
+        && (!('priceLabel' in data) || (data.priceLabel is string && data.priceLabel.size() <= 40))
+        && data.colSpan is int && (data.colSpan == 1 || data.colSpan == 2)
+        && data.position is int && data.position >= 0 && data.position <= 500
+        && data.isVisible is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidProfileVersion(data) {
+      return data.keys().hasAll([
+          'version', 'ownerId', 'profileUsername', 'displayName', 'themeConfig', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'version', 'ownerId', 'profileUsername', 'displayName', 'bio', 'themeConfig', 'createdAt'
+        ])
+        && data.version is int && data.version >= 1
+        && isValidId(data.ownerId)
+        && isValidUsername(data.profileUsername)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100
+        && (!('bio' in data) || (data.bio is string && data.bio.size() <= 400))
+        && data.themeConfig is map && data.themeConfig.keys().size() <= 24
+        && data.createdAt is timestamp;
+    }
+
+    function isValidCustomDomain(data) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'profileUsername', 'domain',
+          'verificationStatus', 'sslStatus', 'dnsTarget', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'profileUsername', 'domain',
+          'verificationStatus', 'sslStatus', 'dnsTarget', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.ownerId)
+        && isValidUsername(data.profileUsername)
+        && data.domain is string && data.domain.size() >= 4 && data.domain.size() <= 180
+        && data.domain.matches('^[a-z0-9][a-z0-9.\\-]+\\.[a-z]{2,}$')
+        && data.verificationStatus in ['pending', 'verified', 'failed']
+        && data.sslStatus in ['pending', 'active']
+        && data.dnsTarget is string && data.dnsTarget.size() >= 4 && data.dnsTarget.size() <= 180
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAnalyticsEvent(data) {
+      return data.keys().hasAll([
+          'profileUsername', 'ownerId', 'eventType', 'deviceCategory',
+          'country', 'referrerDomain', 'visitorHash', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'profileUsername', 'ownerId', 'eventType', 'linkId', 'linkTitle',
+          'deviceCategory', 'country', 'referrerDomain', 'visitorHash', 'createdAt'
+        ])
+        && isValidUsername(data.profileUsername)
+        && isValidId(data.ownerId)
+        && data.eventType in ['page_view', 'link_click']
+        && (!('linkId' in data) || (data.linkId is string && data.linkId.size() <= 128))
+        && (!('linkTitle' in data) || (data.linkTitle is string && data.linkTitle.size() <= 120))
+        && data.deviceCategory in ['mobile', 'tablet', 'desktop']
+        && data.country is string && data.country.size() >= 1 && data.country.size() <= 64
+        && data.referrerDomain is string && data.referrerDomain.size() >= 1 && data.referrerDomain.size() <= 120
+        && data.visitorHash is string && data.visitorHash.size() >= 4 && data.visitorHash.size() <= 64
+        && data.createdAt is timestamp;
+    }
+
+    function isValidSubscription(data) {
+      return data.keys().hasAll([
+          'ownerId', 'planId', 'billingCycle', 'status',
+          'provider', 'amountUsd', 'currentPeriodEnd', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'planId', 'billingCycle', 'status',
+          'provider', 'amountUsd', 'currentPeriodEnd', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.planId in ['free', 'pro', 'business']
+        && data.billingCycle in ['monthly', 'annual']
+        && data.status in ['active', 'canceled', 'past_due']
+        && data.provider is string && data.provider.size() >= 1 && data.provider.size() <= 60
+        && (data.amountUsd is int || data.amountUsd is float) && data.amountUsd >= 0 && data.amountUsd <= 10000
+        && ((data.planId == 'free' && data.amountUsd == 0) || data.planId in ['pro', 'business'])
+        && data.currentPeriodEnd is string && data.currentPeriodEnd.size() <= 40
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMediaAsset(data) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'fileName', 'mimeType', 'fileSize', 'url', 'category', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'fileName', 'mimeType', 'fileSize', 'url', 'category', 'createdAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.ownerId)
+        && data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 160
+        && data.mimeType in ['image/jpeg', 'image/png', 'image/webp']
+        && data.fileSize is int && data.fileSize >= 1 && data.fileSize <= 5000000
+        && isSafeMediaOrEmpty(data.url) && data.url != ''
+        && data.category in ['avatar', 'background', 'thumbnail', 'product']
+        && data.createdAt is timestamp;
+    }
+
+    function isValidReport(data) {
+      return data.keys().hasAll(['profileUsername', 'reason', 'details', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['profileUsername', 'reason', 'details', 'status', 'createdAt', 'updatedAt'])
+        && isValidUsername(data.profileUsername)
+        && data.reason in ['spam', 'phishing', 'impersonation', 'inappropriate', 'other']
+        && data.details is string && data.details.size() <= 500
+        && data.status in ['open', 'reviewed', 'dismissed']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAuditLog(data) {
+      return data.keys().hasAll(['actorId', 'actorEmail', 'action', 'resourceType', 'resourceId', 'summary', 'createdAt'])
+        && data.keys().hasOnly(['actorId', 'actorEmail', 'action', 'resourceType', 'resourceId', 'summary', 'createdAt'])
+        && isValidId(data.actorId)
+        && data.actorEmail is string && data.actorEmail.size() >= 3 && data.actorEmail.size() <= 200
+        && data.action is string && data.action.size() >= 2 && data.action.size() <= 100
+        && data.resourceType is string && data.resourceType.size() >= 2 && data.resourceType.size() <= 60
+        && data.resourceId is string && data.resourceId.size() >= 1 && data.resourceId.size() <= 128
+        && data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 400
+        && data.createdAt is timestamp;
+    }
+
+    // -------------------------------------------------------------------------
+    // Collection Match Rules
+    // -------------------------------------------------------------------------
+    match /admins/{adminId} {
+      allow get: if isValidId(adminId) && (isOwner(adminId) || isAdmin());
+      allow list: if isAdmin();
+      allow create, update, delete: if isAdmin();
+    }
+
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin() || (isSignedIn() && existing().uid == request.auth.uid);
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUserAccount(incoming())
+        && incoming().uid == userId
+        && incoming().role == 'user'
+        && incoming().status == 'active'
+        && incoming().plan == 'free'
+        && isValidServerTimestamp(incoming().createdAt)
+        && isValidServerTimestamp(incoming().updatedAt);
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && isValidUserAccount(incoming())
+        && (
+          isAdmin() ||
+          (
+            isOwner(userId)
+            && incoming().uid == existing().uid
+            && incoming().email == existing().email
+            && incoming().role == existing().role
+            && incoming().status == existing().status
+            && incoming().createdAt == existing().createdAt
+            && isValidServerTimestamp(incoming().updatedAt)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'plan', 'onboardingCompleted', 'language', 'updatedAt'])
+          )
+        );
+      allow delete: if isVerifiedUser() && (isOwner(userId) || isAdmin());
+    }
+
+    match /profiles/{username} {
+      function isNotSuspended() {
+        return !exists(/databases/$(database)/documents/users/$(request.auth.uid))
+          || get(/databases/$(database)/documents/users/$(request.auth.uid)).data.status == 'active';
+      }
+
+      function profileExists() {
+        return exists(/databases/$(database)/documents/profiles/$(username));
+      }
+
+      // Allow reading non-existent profiles for username availability checks
+      allow get: if isValidUsername(username) && (
+        !profileExists() ||  // Allow checking availability of non-existent usernames
+        existing().published == true ||
+        (isSignedIn() && existing().ownerId == request.auth.uid) ||
+        isAdmin()
+      );
+      allow list: if existing().published == true
+        || (isSignedIn() && existing().ownerId == request.auth.uid)
+        || isAdmin();
+      allow create: if isVerifiedUser()
+        && isValidUsername(username)
+        && isValidPublicProfile(incoming())
+        && incoming().username == username
+        && incoming().ownerId == request.auth.uid
+        && incoming().profileVersion == 1
+        && isValidServerTimestamp(incoming().createdAt)
+        && isValidServerTimestamp(incoming().updatedAt)
+        && isNotSuspended();
+      allow update: if isVerifiedUser()
+        && isValidUsername(username)
+        && isValidPublicProfile(incoming())
+        && (
+          isAdmin() ||
+          (
+            existing().ownerId == request.auth.uid
+            && isNotSuspended()
+            && incoming().ownerId == existing().ownerId
+            && incoming().username == existing().username
+            && incoming().profileVersion >= existing().profileVersion
+            && incoming().createdAt == existing().createdAt
+            && isValidServerTimestamp(incoming().updatedAt)
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName', 'bio', 'accountType', 'avatarUrl', 'coverUrl',
+              'published', 'profileVersion', 'seoTitle', 'seoDescription',
+              'allowIndexing', 'showBranding', 'themeConfig', 'pageDocument', 'socialLinks',
+              'whatsappConfig', 'businessInfo', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isVerifiedUser() && isValidUsername(username) && (
+        existing().ownerId == request.auth.uid || isAdmin()
+      );
+
+      // Master Gate Subcollection: Links
+      match /links/{linkId} {
+        function parentProfile() {
+          return get(/databases/$(database)/documents/profiles/$(username)).data;
+        }
+        function canReadParent() {
+          return exists(/databases/$(database)/documents/profiles/$(username)) && (
+            parentProfile().published == true ||
+            (isSignedIn() && parentProfile().ownerId == request.auth.uid) ||
+            isAdmin()
+          );
+        }
+        function isParentOwner() {
+          return exists(/databases/$(database)/documents/profiles/$(username)) &&
+            parentProfile().ownerId == request.auth.uid;
+        }
+
+        allow get: if isValidUsername(username) && isValidId(linkId) && canReadParent();
+        allow list: if isValidUsername(username) && canReadParent();
+        allow create: if isVerifiedUser()
+          && isValidUsername(username)
+          && isValidId(linkId)
+          && isValidProfileLink(incoming())
+          && incoming().id == linkId
+          && incoming().profileUsername == username
+          && incoming().ownerId == request.auth.uid
+          && isValidServerTimestamp(incoming().createdAt)
+          && isValidServerTimestamp(incoming().updatedAt)
+          && isParentOwner();
+        allow update: if isVerifiedUser()
+          && isValidUsername(username)
+          && isValidId(linkId)
+          && isValidProfileLink(incoming())
+          && (
+            isAdmin() ||
+            (
+              isParentOwner()
+              && incoming().id == existing().id
+              && incoming().profileUsername == existing().profileUsername
+              && incoming().ownerId == existing().ownerId
+              && incoming().createdAt == existing().createdAt
+              && isValidServerTimestamp(incoming().updatedAt)
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'title', 'url', 'description', 'linkType', 'thumbnailUrl',
+                'position', 'isActive', 'scheduledAt', 'expiresAt', 'updatedAt'
+              ])
+            )
+          );
+        allow delete: if isVerifiedUser()
+          && isValidUsername(username)
+          && isValidId(linkId)
+          && (isParentOwner() || isAdmin());
+      }
+
+      // Master Gate Subcollection: Bento Content Blocks
+      match /blocks/{blockId} {
+        function parentProfileB() {
+          return get(/databases/$(database)/documents/profiles/$(username)).data;
+        }
+        function canReadParentB() {
+          return exists(/databases/$(database)/documents/profiles/$(username)) && (
+            parentProfileB().published == true ||
+            (isSignedIn() && parentProfileB().ownerId == request.auth.uid) ||
+            isAdmin()
+          );
+        }
+        function isParentOwnerB() {
+          return exists(/databases/$(database)/documents/profiles/$(username)) &&
+            parentProfileB().ownerId == request.auth.uid;
+        }
+
+        allow get: if isValidUsername(username) && isValidId(blockId) && canReadParentB();
+        allow list: if isValidUsername(username) && canReadParentB();
+        allow create: if isVerifiedUser()
+          && isValidUsername(username)
+          && isValidId(blockId)
+          && isValidContentBlock(incoming())
+          && incoming().id == blockId
+          && incoming().profileUsername == username
+          && incoming().ownerId == request.auth.uid
+          && isValidServerTimestamp(incoming().createdAt)
+          && isValidServerTimestamp(incoming().updatedAt)
+          && isParentOwnerB();
+        allow update: if isVerifiedUser()
+          && isValidUsername(username)
+          && isValidId(blockId)
+          && isValidContentBlock(incoming())
+          && (
+            isAdmin() ||
+            (
+              isParentOwnerB()
+              && incoming().id == existing().id
+              && incoming().profileUsername == existing().profileUsername
+              && incoming().ownerId == existing().ownerId
+              && incoming().createdAt == existing().createdAt
+              && isValidServerTimestamp(incoming().updatedAt)
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'blockType', 'title', 'subtitle', 'content', 'mediaUrl',
+                'actionUrl', 'priceLabel', 'colSpan', 'position', 'isVisible', 'updatedAt'
+              ])
+            )
+          );
+        allow delete: if isVerifiedUser()
+          && isValidUsername(username)
+          && isValidId(blockId)
+          && (isParentOwnerB() || isAdmin());
+      }
+
+      // Master Gate Subcollection: Design Version History
+      match /versions/{versionId} {
+        function isParentOwnerV() {
+          return exists(/databases/$(database)/documents/profiles/$(username)) &&
+            get(/databases/$(database)/documents/profiles/$(username)).data.ownerId == request.auth.uid;
+        }
+
+        allow get: if isValidUsername(username) && isValidId(versionId) && isSignedIn() && (isParentOwnerV() || isAdmin());
+        allow list: if isValidUsername(username) && isSignedIn() && (isParentOwnerV() || isAdmin());
+        allow create: if isVerifiedUser()
+          && isValidUsername(username)
+          && isValidId(versionId)
+          && isValidProfileVersion(incoming())
+          && incoming().profileUsername == username
+          && incoming().ownerId == request.auth.uid
+          && isValidServerTimestamp(incoming().createdAt)
+          && isParentOwnerV();
+        allow update, delete: if isAdmin();
+      }
+    }
+
+    match /domains/{domainId} {
+      allow get: if isValidId(domainId) && isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow create: if isVerifiedUser()
+        && isValidId(domainId)
+        && isValidCustomDomain(incoming())
+        && incoming().id == domainId
+        && incoming().ownerId == request.auth.uid
+        && isValidServerTimestamp(incoming().createdAt)
+        && isValidServerTimestamp(incoming().updatedAt)
+        && exists(/databases/$(database)/documents/profiles/$(incoming().profileUsername))
+        && get(/databases/$(database)/documents/profiles/$(incoming().profileUsername)).data.ownerId == request.auth.uid;
+      allow update: if isVerifiedUser()
+        && isValidId(domainId)
+        && isValidCustomDomain(incoming())
+        && (
+          isAdmin() ||
+          (
+            existing().ownerId == request.auth.uid
+            && incoming().ownerId == existing().ownerId
+            && incoming().domain == existing().domain
+            && incoming().createdAt == existing().createdAt
+            && isValidServerTimestamp(incoming().updatedAt)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['verificationStatus', 'sslStatus', 'updatedAt'])
+          )
+        );
+      allow delete: if isVerifiedUser() && isValidId(domainId) && (existing().ownerId == request.auth.uid || isAdmin());
+    }
+
+    match /analytics_events/{eventId} {
+      allow get: if isValidId(eventId) && isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow create: if isValidId(eventId)
+        && isValidAnalyticsEvent(incoming())
+        && isValidServerTimestamp(incoming().createdAt)
+        && exists(/databases/$(database)/documents/profiles/$(incoming().profileUsername))
+        && get(/databases/$(database)/documents/profiles/$(incoming().profileUsername)).data.published == true
+        && get(/databases/$(database)/documents/profiles/$(incoming().profileUsername)).data.ownerId == incoming().ownerId;
+      allow update, delete: if isAdmin();
+    }
+
+    match /subscriptions/{userId} {
+      allow get: if isValidId(userId) && isSignedIn() && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidSubscription(incoming())
+        && incoming().ownerId == userId
+        && isValidServerTimestamp(incoming().createdAt)
+        && isValidServerTimestamp(incoming().updatedAt);
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && isValidSubscription(incoming())
+        && (
+          isAdmin() ||
+          (
+            isOwner(userId)
+            && incoming().ownerId == existing().ownerId
+            && incoming().createdAt == existing().createdAt
+            && isValidServerTimestamp(incoming().updatedAt)
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'planId', 'billingCycle', 'status', 'provider', 'amountUsd', 'currentPeriodEnd', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isAdmin();
+    }
+
+    match /media_assets/{assetId} {
+      allow get: if isValidId(assetId) && isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow create: if isVerifiedUser()
+        && isValidId(assetId)
+        && isValidMediaAsset(incoming())
+        && incoming().id == assetId
+        && incoming().ownerId == request.auth.uid
+        && isValidServerTimestamp(incoming().createdAt);
+      allow update: if false;
+      allow delete: if isVerifiedUser() && isValidId(assetId) && (existing().ownerId == request.auth.uid || isAdmin());
+    }
+
+    match /reports/{reportId} {
+      allow get, list, update, delete: if isAdmin();
+      allow create: if isValidId(reportId)
+        && isValidReport(incoming())
+        && incoming().status == 'open'
+        && isValidServerTimestamp(incoming().createdAt)
+        && isValidServerTimestamp(incoming().updatedAt)
+        && exists(/databases/$(database)/documents/profiles/$(incoming().profileUsername));
+    }
+
+    match /audit_logs/{logId} {
+      allow get, list: if isAdmin();
+      allow create: if isAdmin()
+        && isValidId(logId)
+        && isValidAuditLog(incoming())
+        && incoming().actorId == request.auth.uid
+        && isValidServerTimestamp(incoming().createdAt);
+      allow update, delete: if false;
+    }
+  }
+}
